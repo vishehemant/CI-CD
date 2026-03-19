@@ -1,0 +1,240 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "app/**"
+      - "helm-charts/**"
+      - ".github/workflows/ci.yaml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "helm-charts/**"
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/demo-app
+
+permissions:
+  contents: write
+  packages: write
+  pull-requests: write
+
+jobs:
+  lint-and-test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: app/go.mod
+
+      - name: Go vet
+        working-directory: app
+        run: go vet ./...
+
+      - name: Go build (verify compilation)
+        working-directory: app
+        run: go build -o /dev/null .
+
+  helm-lint:
+    name: Helm Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.0
+
+      - name: Lint chart with default values
+        run: helm lint helm-charts/demo-app/
+
+      - name: Lint chart with dev values
+        run: helm lint helm-charts/demo-app/ -f environments/dev/values.yaml
+
+      - name: Lint chart with qa values
+        run: helm lint helm-charts/demo-app/ -f environments/qa/values.yaml
+
+      - name: Lint chart with prod values
+        run: helm lint helm-charts/demo-app/ -f environments/prod/values.yaml
+
+      - name: Template chart (dev)
+        run: |
+          helm template demo-app helm-charts/demo-app/ \
+            -f environments/dev/values.yaml \
+            --namespace demo-dev > /dev/null
+
+      - name: Template chart (prod)
+        run: |
+          helm template demo-app helm-charts/demo-app/ \
+            -f environments/prod/values.yaml \
+            --namespace demo-prod > /dev/null
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: [lint-and-test]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image for scanning
+        working-directory: app
+        run: |
+          docker build \
+            --build-arg VERSION=scan \
+            --build-arg COMMIT_SHA=${{ github.sha }} \
+            -t ${{ env.IMAGE_NAME }}:scan .
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ env.IMAGE_NAME }}:scan"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+
+  build-and-push:
+    name: Build & Push Image
+    runs-on: ubuntu-latest
+    needs: [lint-and-test, helm-lint, security-scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    outputs:
+      image-tag: ${{ steps.meta.outputs.version }}
+      image-digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest
+            type=semver,pattern={{version}}
+            type=ref,event=branch
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: ./app
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT_SHA=${{ github.sha }}
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64,linux/arm64
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
+
+  update-manifests:
+    name: Update GitOps Manifests
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update image tag in dev values
+        run: |
+          IMAGE_TAG="${{ needs.build-and-push.outputs.image-tag }}"
+          FULL_IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+
+          # Update dev environment (auto-deploy)
+          sed -i "s|repository:.*|repository: ${FULL_IMAGE}|" environments/dev/values.yaml
+          sed -i "s|tag:.*|tag: \"${IMAGE_TAG}\"|" environments/dev/values.yaml
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add environments/dev/values.yaml
+          git diff --cached --quiet || git commit -m "ci: update dev image to ${{ needs.build-and-push.outputs.image-tag }} [skip ci]"
+          git push
+
+  promote-to-qa:
+    name: Promote to QA
+    runs-on: ubuntu-latest
+    needs: [update-manifests, build-and-push]
+    environment: qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull latest changes
+        run: git pull origin main
+
+      - name: Update QA image tag
+        run: |
+          IMAGE_TAG="${{ needs.build-and-push.outputs.image-tag }}"
+          FULL_IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+
+          sed -i "s|repository:.*|repository: ${FULL_IMAGE}|" environments/qa/values.yaml
+          sed -i "s|tag:.*|tag: \"${IMAGE_TAG}\"|" environments/qa/values.yaml
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add environments/qa/values.yaml
+          git diff --cached --quiet || git commit -m "ci: promote ${IMAGE_TAG} to qa [skip ci]"
+          git push
+
+  promote-to-prod:
+    name: Promote to Production
+    runs-on: ubuntu-latest
+    needs: [promote-to-qa, build-and-push]
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull latest changes
+        run: git pull origin main
+
+      - name: Update Prod image tag
+        run: |
+          IMAGE_TAG="${{ needs.build-and-push.outputs.image-tag }}"
+          FULL_IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+
+          sed -i "s|repository:.*|repository: ${FULL_IMAGE}|" environments/prod/values.yaml
+          sed -i "s|tag:.*|tag: \"${IMAGE_TAG}\"|" environments/prod/values.yaml
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add environments/prod/values.yaml
+          git diff --cached --quiet || git commit -m "ci: promote ${IMAGE_TAG} to prod [skip ci]"
+          git push

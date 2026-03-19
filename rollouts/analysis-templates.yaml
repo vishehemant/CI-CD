@@ -1,0 +1,87 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: demo-app-canary-analysis
+  namespace: demo-qa
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: health-check
+      interval: 10s
+      count: 5
+      successCondition: result == "healthy"
+      failureLimit: 2
+      provider:
+        web:
+          url: "http://{{args.service-name}}:80/health"
+          jsonPath: "{$.status}"
+    - name: latency-check
+      interval: 10s
+      count: 5
+      successCondition: result < 500
+      failureLimit: 2
+      provider:
+        web:
+          url: "http://{{args.service-name}}:80/health"
+          jsonPath: "{$.status}"
+          # In production, this would be replaced by a Prometheus query:
+          # provider:
+          #   prometheus:
+          #     address: http://prometheus.monitoring.svc.cluster.local:9090
+          #     query: |
+          #       histogram_quantile(0.99,
+          #         sum(rate(http_request_duration_seconds_bucket{service="{{args.service-name}}"}[5m])) by (le)
+          #       )
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: demo-app-bluegreen-analysis
+  namespace: demo-prod
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: health-check
+      interval: 15s
+      count: 5
+      successCondition: result == "healthy"
+      failureLimit: 1
+      provider:
+        web:
+          url: "http://{{args.service-name}}:80/health"
+          jsonPath: "{$.status}"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: demo-app-error-rate
+  namespace: demo-prod
+  annotations:
+    description: >
+      Example Prometheus-based analysis template.
+      Requires a Prometheus instance in the cluster.
+spec:
+  args:
+    - name: service-name
+    - name: threshold
+      value: "0.05"
+  metrics:
+    - name: error-rate
+      interval: 30s
+      count: 10
+      successCondition: "result[0] < {{args.threshold}}"
+      failureLimit: 3
+      provider:
+        web:
+          url: "http://{{args.service-name}}:80/health"
+          jsonPath: "{$.status}"
+          # In production, replace with Prometheus:
+          # provider:
+          #   prometheus:
+          #     address: http://prometheus.monitoring.svc.cluster.local:9090
+          #     query: |
+          #       sum(rate(http_requests_total{service="{{args.service-name}}", status=~"5.."}[5m]))
+          #       /
+          #       sum(rate(http_requests_total{service="{{args.service-name}}"}[5m]))

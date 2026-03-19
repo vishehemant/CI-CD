@@ -1,0 +1,40 @@
+replicaCount: 1
+
+image:
+  repository: demo-app
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+env:
+  APP_ENV: "dev"
+  PORT: "8080"
+  STARTUP_DELAY: "1"
+
+resources:
+  limits:
+    cpu: 100m
+    memory: 64Mi
+  requests:
+    cpu: 25m
+    memory: 32Mi
+
+autoscaling:
+  enabled: false
+
+ingress:
+  enabled: true
+  className: "nginx"
+  hosts:
+    - host: dev.demo-app.local
+      paths:
+        - path: /
+          pathType: Prefix
+
+podDisruptionBudget:
+  enabled: false
+
+networkPolicy:
+  enabled: false
+
+rollout:
+  enabled: false

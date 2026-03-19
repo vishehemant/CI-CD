@@ -1,0 +1,52 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: demo-app-matrix
+  namespace: argocd
+  annotations:
+    description: >
+      Matrix generator example — combines clusters and environments.
+      In a real multi-cluster setup, each cluster entry would be a real
+      cluster registered with Argo CD.
+spec:
+  generators:
+    - matrix:
+        generators:
+          - list:
+              elements:
+                - cluster: in-cluster
+                  clusterUrl: https://kubernetes.default.svc
+          - list:
+              elements:
+                - env: dev
+                  namespace: demo-dev
+                - env: qa
+                  namespace: demo-qa
+                - env: prod
+                  namespace: demo-prod
+  template:
+    metadata:
+      name: "demo-app-{{cluster}}-{{env}}"
+      namespace: argocd
+      labels:
+        app.kubernetes.io/part-of: gitops-demo
+        environment: "{{env}}"
+        cluster: "{{cluster}}"
+    spec:
+      project: demo-project
+      source:
+        repoURL: "REPLACE_WITH_YOUR_REPO_URL"
+        targetRevision: HEAD
+        path: helm-charts/demo-app
+        helm:
+          valueFiles:
+            - "../../environments/{{env}}/values.yaml"
+      destination:
+        server: "{{clusterUrl}}"
+        namespace: "{{namespace}}"
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true

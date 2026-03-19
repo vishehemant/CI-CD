@@ -1,0 +1,41 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo-app-prod
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gitops-demo
+    environment: prod
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: demo-project
+
+  source:
+    repoURL: "REPLACE_WITH_YOUR_REPO_URL"
+    targetRevision: HEAD
+    path: helm-charts/demo-app
+    helm:
+      valueFiles:
+        - ../../environments/prod/values.yaml
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo-prod
+
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

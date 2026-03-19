@@ -1,0 +1,50 @@
+replicaCount: 2
+
+image:
+  repository: demo-app
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+env:
+  APP_ENV: "qa"
+  PORT: "8080"
+  STARTUP_DELAY: "2"
+
+resources:
+  limits:
+    cpu: 200m
+    memory: 128Mi
+  requests:
+    cpu: 50m
+    memory: 64Mi
+
+autoscaling:
+  enabled: false
+
+ingress:
+  enabled: true
+  className: "nginx"
+  hosts:
+    - host: qa.demo-app.local
+      paths:
+        - path: /
+          pathType: Prefix
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+
+rollout:
+  enabled: true
+  strategy: "canary"
+  canary:
+    steps:
+      - setWeight: 25
+      - pause: { duration: 20s }
+      - setWeight: 50
+      - pause: { duration: 20s }
+      - setWeight: 75
+      - pause: { duration: 20s }

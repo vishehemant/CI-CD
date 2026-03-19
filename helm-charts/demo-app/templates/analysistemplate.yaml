@@ -1,0 +1,19 @@
+{{- if .Values.rollout.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "demo-app.fullname" . }}-health-check
+  labels:
+    {{- include "demo-app.labels" . | nindent 4 }}
+spec:
+  metrics:
+    - name: health-check
+      interval: 10s
+      count: 3
+      successCondition: result == "healthy"
+      failureLimit: 1
+      provider:
+        web:
+          url: "http://{{ include "demo-app.fullname" . }}-canary.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/health"
+          jsonPath: "{$.status}"
+{{- end }}

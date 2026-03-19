@@ -1,0 +1,40 @@
+{{- if .Values.rollout.enabled }}
+{{- if eq .Values.rollout.strategy "canary" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "demo-app.fullname" . }}-canary
+  labels:
+    {{- include "demo-app.labels" . | nindent 4 }}
+    role: canary
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "demo-app.selectorLabels" . | nindent 4 }}
+{{- end }}
+{{- if eq .Values.rollout.strategy "blueGreen" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "demo-app.fullname" . }}-preview
+  labels:
+    {{- include "demo-app.labels" . | nindent 4 }}
+    role: preview
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "demo-app.selectorLabels" . | nindent 4 }}
+{{- end }}
+{{- end }}
